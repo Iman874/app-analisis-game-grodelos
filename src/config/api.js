@@ -1,15 +1,18 @@
 // API calls
-var apiUrl = 'http://127.0.0.1'
-var apiPort = '8000'
+var apiUrl = 'https://api.grodelos.id'
+var apiPort = ''
 var apiEndpoint = '/api/json/sync'
 var apiEndpointKhusus = '/api/json/sync/ignore'
 
 // Helper untuk membangun URL API
 function buildApiUrl(type) {
-  return `${apiUrl}:${apiPort}${apiEndpoint}?type=${type}`
+  // Jika apiPort kosong, jangan pakai port
+  const portPart = apiPort && apiPort !== '' ? `:${apiPort}` : ''
+  return `${apiUrl}${portPart}${apiEndpoint}?type=${type}`
 }
 function buildApiUrlKhusus() {
-  return `${apiUrl}:${apiPort}${apiEndpointKhusus}`
+  const portPart = apiPort && apiPort !== '' ? `:${apiPort}` : ''
+  return `${apiUrl}${portPart}${apiEndpointKhusus}`
 }
 
 export async function fetchPlayers() {

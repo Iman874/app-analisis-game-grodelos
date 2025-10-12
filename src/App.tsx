@@ -14,7 +14,6 @@ import type { Player } from './models/Player'
 import type { Level } from './models/Level'
 import type { ProgressMain, ProgressDetail, Main, KesalahanPlay, Login } from './config/api'
 import Chart from 'chart.js/auto'
-import React from 'react'
 import { saveAs } from 'file-saver' // install file-saver if not present: npm install file-saver
 
 function Dashboard() {
@@ -34,25 +33,62 @@ function Dashboard() {
   const [exporting, setExporting] = useState<'json' | 'csv' | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
+  // State untuk countdown loading per card
+  const [levelCountdown, setLevelCountdown] = useState(2)
+  const [timeCountdown, setTimeCountdown] = useState(2)
+  const [errorCountdown, setErrorCountdown] = useState(2)
+
+  // Loading animasi countdown untuk setiap card
   useEffect(() => {
-    fetchLevels().then(data => {
-      setLevels(data)
-      setLoading(false)
-    })
-    // fetch all needed for time chart
-    Promise.all([fetchProgressMain(), fetchProgress(), fetchMain(), fetchLogin()]).then(
-      ([progressMainData, progressData, mainData, loginData]) => {
-        setProgressMain(progressMainData)
-        setProgress(progressData)
-        setMain(mainData)
-        setLogin(loginData)
-        setLoadingTime(false)
-      }
-    )
-    fetchKesalahanPlay().then(data => {
-      setKesalahanPlay(data)
-      setLoadingError(false)
-    })
+    if (loading && levelCountdown > 0) {
+      const timer = setTimeout(() => setLevelCountdown(levelCountdown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [loading, levelCountdown])
+  useEffect(() => {
+    if (loadingTime && timeCountdown > 0) {
+      const timer = setTimeout(() => setTimeCountdown(timeCountdown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [loadingTime, timeCountdown])
+  useEffect(() => {
+    if (loadingError && errorCountdown > 0) {
+      const timer = setTimeout(() => setErrorCountdown(errorCountdown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [loadingError, errorCountdown])
+
+  // Fetch data dengan delay 2 detik per card
+  useEffect(() => {
+    setLoading(true)
+    setLevelCountdown(2)
+    setTimeout(() => {
+      fetchLevels().then(data => {
+        setLevels(data)
+        setLoading(false)
+      })
+    }, 2000)
+    setLoadingTime(true)
+    setTimeCountdown(2)
+    setTimeout(() => {
+      Promise.all([fetchProgressMain(), fetchProgress(), fetchMain(), fetchLogin()]).then(
+        ([progressMainData, progressData, mainData, loginData]) => {
+          setProgressMain(progressMainData)
+          setProgress(progressData)
+          setMain(mainData)
+          setLogin(loginData)
+          setLoadingTime(false)
+        }
+      )
+    }, 2000)
+    setLoadingError(true)
+    setErrorCountdown(2)
+    setTimeout(() => {
+      fetchKesalahanPlay().then(data => {
+        setKesalahanPlay(data)
+        setLoadingError(false)
+      })
+    }, 2000)
   }, [])
 
   // Hitung persentase selesai per level
@@ -68,25 +104,30 @@ function Dashboard() {
   // Hitung rata-rata waktu penyelesaian per level (dalam detik)
   let avgTimePerLevel: { [level: string]: number } = {}
   if (!loadingTime) {
-    // 1. Map progress_main yang selesai ke main
-    // 2. Map progress_main ke progress (untuk dapatkan level)
-    // 3. Group by level, hitung rata-rata waktu selesai
     const levelTimeMap: { [level: string]: number[] } = {}
     progressMain.forEach(pm => {
-      if (pm.status_penyelesaian === 1) {
-        const mainObj = main.find(m => m.id_main === pm.id_main)
+      // status_penyelesaian bisa string atau number, pastikan == 1
+      if (pm.status_penyelesaian == 1) {
+        // Cari progress untuk dapatkan level
         const progressObj = progress.find(p => p.id_progress === pm.id_progress)
-        if (mainObj && progressObj) {
+        // Cari main untuk dapatkan waktu
+        const mainObj = main.find(m => m.id_main === pm.id_main)
+        if (
+          progressObj &&
+          mainObj &&
+          mainObj.waktu_mulai &&
+          mainObj.waktu_berakhir &&
+          mainObj.waktu_berakhir !== null &&
+          mainObj.waktu_berakhir !== 'null'
+        ) {
           // Ambil nama_level dari progressObj.fk_id_level
-          const levelName = (() => {
-            const match = progressObj.fk_id_level.match(/level_\d+/)
-            return match ? match[0] : 'unknown'
-          })()
+          const match = progressObj.fk_id_level.match(/level_\d+/)
+          const levelName = match ? match[0] : 'unknown'
           // Hitung waktu selesai (dalam detik)
-          const start = new Date(mainObj.waktu_mulai).getTime()
-          const end = new Date(mainObj.waktu_berakhir).getTime()
+          const start = new Date(mainObj.waktu_mulai.replace(' ', 'T')).getTime()
+          const end = new Date(mainObj.waktu_berakhir.replace(' ', 'T')).getTime()
           if (!isNaN(start) && !isNaN(end) && end > start) {
-            const duration = Math.round((end - start) / 1000) // detik
+            const duration = Math.round((end - start) / 1000)
             if (!levelTimeMap[levelName]) levelTimeMap[levelName] = []
             levelTimeMap[levelName].push(duration)
           }
@@ -114,7 +155,9 @@ function Dashboard() {
           return match ? match[0] : 'unknown'
         })()
         if (!errorPerLevel[levelName]) errorPerLevel[levelName] = 0
-        errorPerLevel[levelName] += k.jumlah_kesalahan
+        // Pastikan jumlah_kesalahan bertipe number
+        const jumlah = typeof k.jumlah_kesalahan === 'string' ? parseInt(k.jumlah_kesalahan) : k.jumlah_kesalahan
+        errorPerLevel[levelName] += jumlah
       }
     })
     // Pastikan semua level ada
@@ -126,7 +169,9 @@ function Dashboard() {
   if (kesalahanPlay.length > 0) {
     const temp: { [tipe: string]: number } = {}
     kesalahanPlay.forEach(k => {
-      temp[k.tipe_kesalahan] = (temp[k.tipe_kesalahan] || 0) + k.jumlah_kesalahan
+      // Pastikan jumlah_kesalahan bertipe number
+      const jumlah = typeof k.jumlah_kesalahan === 'string' ? parseInt(k.jumlah_kesalahan) : k.jumlah_kesalahan
+      temp[k.tipe_kesalahan] = (temp[k.tipe_kesalahan] || 0) + jumlah
     })
     jenisKesalahan = Object.entries(temp).map(([tipe, jumlah]) => ({
       tipe,
@@ -142,8 +187,9 @@ function Dashboard() {
       }
       chartInstance.current = new Chart(timeChartRef.current, {
         type: 'bar',
+        // Chart.js bar chart
         data: {
-          labels: levelNames.map((l, i) => `Level ${i + 1}`),
+          labels: levelNames.map((_, i) => `Level ${i + 1}`),
           datasets: [{
             label: 'Waktu (detik)',
             data: levelNames.map(l => avgTimePerLevel[l] || 0),
@@ -191,8 +237,9 @@ function Dashboard() {
       }
       errorChartInstance.current = new Chart(errorChartRef.current, {
         type: 'line',
+        // Chart.js line chart
         data: {
-          labels: levelNames.map((l, i) => `Level ${i + 1}`),
+          labels: levelNames.map((_, i) => `Level ${i + 1}`),
           datasets: [{
             label: 'Jumlah Kesalahan',
             data: levelNames.map(l => errorPerLevel[l] || 0),
@@ -412,7 +459,18 @@ function Dashboard() {
         </div>
         <div>
           {loading ? (
-            <div>Loading...</div>
+            <div>
+              Loading... {levelCountdown} detik
+              <div className="progress-bar" style={{ marginTop: 8 }}>
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${(3 - levelCountdown) / 2 * 100}%`,
+                    background: 'linear-gradient(90deg, #667eea, #764ba2)'
+                  }}
+                />
+              </div>
+            </div>
           ) : (
             progressData.map((l, idx) => (
               <div className="level-progress" key={l.nama_level}>
@@ -436,7 +494,18 @@ function Dashboard() {
         </div>
         <div className="chart-container" style={{ height: 300 }}>
           {loadingTime ? (
-            <span>Loading...</span>
+            <div>
+              Loading... {timeCountdown} detik
+              <div className="progress-bar" style={{ marginTop: 8 }}>
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${(3 - timeCountdown) / 2 * 100}%`,
+                    background: 'linear-gradient(90deg, #ffecd2, #fcb69f)'
+                  }}
+                />
+              </div>
+            </div>
           ) : (
             <canvas ref={timeChartRef} />
           )}
@@ -450,7 +519,18 @@ function Dashboard() {
         </div>
         <div className="chart-container" style={{ height: 300 }}>
           {loadingError ? (
-            <span>Loading...</span>
+            <div>
+              Loading... {errorCountdown} detik
+              <div className="progress-bar" style={{ marginTop: 8 }}>
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${(3 - errorCountdown) / 2 * 100}%`,
+                    background: 'linear-gradient(90deg, #f093fb, #f5576c)'
+                  }}
+                />
+              </div>
+            </div>
           ) : (
             <canvas ref={errorChartRef} />
           )}
@@ -729,10 +809,35 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
   const [loading, setLoading] = useState(true)
   const [loadingTime, setLoadingTime] = useState(true)
   const [loadingError, setLoadingError] = useState(true)
+  // Tambahkan deklarasi countdown untuk loading animasi
+  const [levelCountdown, setLevelCountdown] = useState(2)
+  const [timeCountdown, setTimeCountdown] = useState(2)
+  const [errorCountdown, setErrorCountdown] = useState(2)
+  // Tambahkan deklarasi ref chart
   const timeChartRef = useRef<HTMLCanvasElement>(null)
   const errorChartRef = useRef<HTMLCanvasElement>(null)
   const chartInstance = useRef<Chart | null>(null)
   const errorChartInstance = useRef<Chart | null>(null)
+
+  // Tambahkan efek countdown animasi
+  useEffect(() => {
+    if (loading && levelCountdown > 0) {
+      const timer = setTimeout(() => setLevelCountdown(levelCountdown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [loading, levelCountdown])
+  useEffect(() => {
+    if (loadingTime && timeCountdown > 0) {
+      const timer = setTimeout(() => setTimeCountdown(timeCountdown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [loadingTime, timeCountdown])
+  useEffect(() => {
+    if (loadingError && errorCountdown > 0) {
+      const timer = setTimeout(() => setErrorCountdown(errorCountdown - 1), 1000)
+      return () => clearTimeout(timer)
+    }
+  }, [loadingError, errorCountdown])
 
   useEffect(() => {
     Promise.all([
@@ -780,25 +885,30 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
   // Hitung rata-rata waktu penyelesaian per level (dalam detik)
   let avgTimePerLevel: { [level: string]: number } = {}
   if (!loadingTime) {
-    // 1. Map progress_main yang selesai ke main
-    // 2. Map progress_main ke progress (untuk dapatkan level)
-    // 3. Group by level, hitung rata-rata waktu selesai
     const levelTimeMap: { [level: string]: number[] } = {}
     progressMain.forEach(pm => {
-      if (pm.status_penyelesaian === 1) {
-        const mainObj = main.find(m => m.id_main === pm.id_main)
+      // status_penyelesaian bisa string atau number, pastikan == 1
+      if (pm.status_penyelesaian == 1) {
+        // Cari progress untuk dapatkan level
         const progressObj = progress.find(p => p.id_progress === pm.id_progress)
-        if (mainObj && progressObj) {
+        // Cari main untuk dapatkan waktu
+        const mainObj = main.find(m => m.id_main === pm.id_main)
+        if (
+          progressObj &&
+          mainObj &&
+          mainObj.waktu_mulai &&
+          mainObj.waktu_berakhir &&
+          mainObj.waktu_berakhir !== null &&
+          mainObj.waktu_berakhir !== 'null'
+        ) {
           // Ambil nama_level dari progressObj.fk_id_level
-          const levelName = (() => {
-            const match = progressObj.fk_id_level.match(/level_\d+/)
-            return match ? match[0] : 'unknown'
-          })()
+          const match = progressObj.fk_id_level.match(/level_\d+/)
+          const levelName = match ? match[0] : 'unknown'
           // Hitung waktu selesai (dalam detik)
-          const start = new Date(mainObj.waktu_mulai).getTime()
-          const end = new Date(mainObj.waktu_berakhir).getTime()
+          const start = new Date(mainObj.waktu_mulai.replace(' ', 'T')).getTime()
+          const end = new Date(mainObj.waktu_berakhir.replace(' ', 'T')).getTime()
           if (!isNaN(start) && !isNaN(end) && end > start) {
-            const duration = Math.round((end - start) / 1000) // detik
+            const duration = Math.round((end - start) / 1000)
             if (!levelTimeMap[levelName]) levelTimeMap[levelName] = []
             levelTimeMap[levelName].push(duration)
           }
@@ -826,7 +936,9 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
           return match ? match[0] : 'unknown'
         })()
         if (!errorPerLevel[levelName]) errorPerLevel[levelName] = 0
-        errorPerLevel[levelName] += k.jumlah_kesalahan
+        // Pastikan jumlah_kesalahan bertipe number
+        const jumlah = typeof k.jumlah_kesalahan === 'string' ? parseInt(k.jumlah_kesalahan) : k.jumlah_kesalahan
+        errorPerLevel[levelName] += jumlah
       }
     })
     // Pastikan semua level ada
@@ -838,7 +950,9 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
   if (kesalahanPlay.length > 0) {
     const temp: { [tipe: string]: number } = {}
     kesalahanPlay.forEach(k => {
-      temp[k.tipe_kesalahan] = (temp[k.tipe_kesalahan] || 0) + k.jumlah_kesalahan
+      // Pastikan jumlah_kesalahan bertipe number
+      const jumlah = typeof k.jumlah_kesalahan === 'string' ? parseInt(k.jumlah_kesalahan) : k.jumlah_kesalahan
+      temp[k.tipe_kesalahan] = (temp[k.tipe_kesalahan] || 0) + jumlah
     })
     jenisKesalahan = Object.entries(temp).map(([tipe, jumlah]) => ({
       tipe,
@@ -854,8 +968,9 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
       }
       chartInstance.current = new Chart(timeChartRef.current, {
         type: 'bar',
+        // Chart.js bar chart
         data: {
-          labels: levelNames.map((l, i) => `Level ${i + 1}`),
+          labels: levelNames.map((_, i) => `Level ${i + 1}`),
           datasets: [{
             label: 'Waktu (detik)',
             data: levelNames.map(l => avgTimePerLevel[l] || 0),
@@ -903,8 +1018,9 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
       }
       errorChartInstance.current = new Chart(errorChartRef.current, {
         type: 'line',
+        // Chart.js line chart
         data: {
-          labels: levelNames.map((l, i) => `Level ${i + 1}`),
+          labels: levelNames.map((_, i) => `Level ${i + 1}`),
           datasets: [{
             label: 'Jumlah Kesalahan',
             data: levelNames.map(l => errorPerLevel[l] || 0),
@@ -990,7 +1106,7 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
     })
   }
 
-  // Tambahkan deklarasi dan perhitungan replayCountPerLevel di sini:
+  // Tambahkan deklarasi and perhitungan replayCountPerLevel di sini:
   let replayCountPerLevel: { [level: string]: number } = {}
   if (progressMain.length > 0 && progress.length > 0) {
     // Map id_progress ke level
@@ -1031,7 +1147,18 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
           </div>
           <div>
             {loading ? (
-              <div>Loading...</div>
+              <div>
+                Loading... {levelCountdown} detik
+                <div className="progress-bar" style={{ marginTop: 8 }}>
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${(3 - levelCountdown) / 2 * 100}%`,
+                      background: 'linear-gradient(90deg, #667eea, #764ba2)'
+                    }}
+                  />
+                </div>
+              </div>
             ) : (
               progressData.map((l, idx) => (
                 <div className="level-progress" key={l.nama_level}>
@@ -1055,7 +1182,18 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
           </div>
           <div className="chart-container" style={{ height: 300 }}>
             {loadingTime ? (
-              <span>Loading...</span>
+              <div>
+                Loading... {timeCountdown} detik
+                <div className="progress-bar" style={{ marginTop: 8 }}>
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${(3 - timeCountdown) / 2 * 100}%`,
+                      background: 'linear-gradient(90deg, #ffecd2, #fcb69f)'
+                    }}
+                  />
+                </div>
+              </div>
             ) : (
               <canvas ref={timeChartRef} />
             )}
@@ -1069,7 +1207,18 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
           </div>
           <div className="chart-container" style={{ height: 300 }}>
             {loadingError ? (
-              <span>Loading...</span>
+              <div>
+                Loading... {errorCountdown} detik
+                <div className="progress-bar" style={{ marginTop: 8 }}>
+                  <div
+                    className="progress-fill"
+                    style={{
+                      width: `${(3 - errorCountdown) / 2 * 100}%`,
+                      background: 'linear-gradient(90deg, #f093fb, #f5576c)'
+                    }}
+                  />
+                </div>
+              </div>
             ) : (
               <canvas ref={errorChartRef} />
             )}
@@ -1163,7 +1312,7 @@ function App() {
   return (
     <div className="container">
       <div className="header">
-        <h1>🎮 Dashboard Analytics Game</h1>
+        <h1>🎮 Dashboard Analytics Game Grodelos</h1>
         <p>Visualisasi Data Permainan dan Statistik Player</p>
       </div>
       <div className="nav-container">
