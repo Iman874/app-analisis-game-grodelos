@@ -16,6 +16,20 @@ import type { ProgressMain, ProgressDetail, Main, KesalahanPlay, Login } from '.
 import Chart from 'chart.js/auto'
 import { saveAs } from 'file-saver' // install file-saver if not present: npm install file-saver
 
+// === ADD: helper parsing tanggal yang aman ===
+function parseDateSafe(input?: string | null): Date | null {
+  if (!input) return null
+  let s = String(input).trim()
+  if (s === '' || s.toLowerCase() === 'null') return null
+  // Convert "YYYY-MM-DD HH:MM:SS" to "YYYY-MM-DDTHH:MM:SS" for reliable parsing
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s)) {
+    s = s.replace(' ', 'T')
+  }
+  const d = new Date(s)
+  return isNaN(d.getTime()) ? null : d
+}
+// === END helper ===
+
 function Dashboard() {
   const [levels, setLevels] = useState<Level[]>([])
   const [progressMain, setProgressMain] = useState<ProgressMain[]>([])
@@ -106,28 +120,16 @@ function Dashboard() {
   if (!loadingTime) {
     const levelTimeMap: { [level: string]: number[] } = {}
     progressMain.forEach(pm => {
-      // status_penyelesaian bisa string atau number, pastikan == 1
       if (pm.status_penyelesaian == 1) {
-        // Cari progress untuk dapatkan level
         const progressObj = progress.find(p => p.id_progress === pm.id_progress)
-        // Cari main untuk dapatkan waktu
         const mainObj = main.find(m => m.id_main === pm.id_main)
-        if (
-          progressObj &&
-          mainObj &&
-          mainObj.waktu_mulai &&
-          mainObj.waktu_berakhir &&
-          mainObj.waktu_berakhir !== null &&
-          mainObj.waktu_berakhir !== 'null'
-        ) {
-          // Ambil nama_level dari progressObj.fk_id_level
-          const match = progressObj.fk_id_level.match(/level_\d+/)
-          const levelName = match ? match[0] : 'unknown'
-          // Hitung waktu selesai (dalam detik)
-          const start = new Date(mainObj.waktu_mulai.replace(' ', 'T')).getTime()
-          const end = new Date(mainObj.waktu_berakhir.replace(' ', 'T')).getTime()
-          if (!isNaN(start) && !isNaN(end) && end > start) {
-            const duration = Math.round((end - start) / 1000)
+        if (progressObj && mainObj && mainObj.waktu_mulai && mainObj.waktu_berakhir) {
+          const levelMatch = progressObj.fk_id_level.match(/level_\d+/)
+          const levelName = levelMatch ? levelMatch[0] : 'unknown'
+          const startDate = parseDateSafe(mainObj.waktu_mulai)
+          const endDate = parseDateSafe(mainObj.waktu_berakhir)
+          if (startDate && endDate && endDate.getTime() > startDate.getTime()) {
+            const duration = Math.round((endDate.getTime() - startDate.getTime()) / 1000)
             if (!levelTimeMap[levelName]) levelTimeMap[levelName] = []
             levelTimeMap[levelName].push(duration)
           }
@@ -275,10 +277,10 @@ function Dashboard() {
   // Total waktu bermain (detik)
   let totalSeconds = 0
   main.forEach(m => {
-    const start = new Date(m.waktu_mulai).getTime()
-    const end = new Date(m.waktu_berakhir).getTime()
-    if (!isNaN(start) && !isNaN(end) && end > start) {
-      totalSeconds += Math.round((end - start) / 1000)
+    const startDate = parseDateSafe(m.waktu_mulai)
+    const endDate = parseDateSafe(m.waktu_berakhir)
+    if (startDate && endDate && endDate.getTime() > startDate.getTime()) {
+      totalSeconds += Math.round((endDate.getTime() - startDate.getTime()) / 1000)
     }
   })
   // Konversi ke jam dan menit
@@ -290,23 +292,39 @@ function Dashboard() {
   // Sesi Permainan Terakhir: ambil 3 sesi terakhir saja untuk dashboard
   let sesiTerakhir: { tanggal: string; totalWaktu: string; jam: string }[] = []
   if (login.length > 0 && main.length > 0 && progressMain.length > 0) {
-    const sortedLogin = [...login].sort((a, b) => new Date(b.tanggal_login).getTime() - new Date(a.tanggal_login).getTime())
-    sesiTerakhir = sortedLogin.slice(0, 3).map(lg => {
-      // Cari semua progress_main dengan id_login yang sama
+    // 1) Filter login yang punya minimal satu main selesai (valid waktu) via progress_main -> main
+    const validLogins = login.filter(lg => {
       const pmList = progressMain.filter(pm => pm.id_login === lg.id_login)
-      // Untuk setiap progress_main, cari main yang sesuai
+      return pmList.some(pm => {
+        const mainObj = main.find(m => m.id_main === pm.id_main)
+        const s = mainObj ? parseDateSafe(mainObj.waktu_mulai) : null
+        const e = mainObj ? parseDateSafe(mainObj.waktu_berakhir) : null
+        return s && e && e.getTime() > s.getTime()
+      })
+    })
+    // 2) Sort valid logins by tanggal_login desc
+    const sortedLogin = [...validLogins].sort((a, b) => {
+      const da = parseDateSafe(a.tanggal_login)
+      const db = parseDateSafe(b.tanggal_login)
+      if (da && db) return db.getTime() - da.getTime()
+      if (db) return 1
+      if (da) return -1
+      return 0
+    })
+    // 3) Ambil 3 terbaru yang valid
+    sesiTerakhir = sortedLogin.slice(0, 3).map(lg => {
+      const pmList = progressMain.filter(pm => pm.id_login === lg.id_login)
       let totalSeconds = 0
       pmList.forEach(pm => {
         const mainObj = main.find(m => m.id_main === pm.id_main)
         if (mainObj) {
-          const start = new Date(mainObj.waktu_mulai).getTime()
-          const end = new Date(mainObj.waktu_berakhir).getTime()
-          if (!isNaN(start) && !isNaN(end) && end > start) {
-            totalSeconds += Math.round((end - start) / 1000)
+          const start = parseDateSafe(mainObj.waktu_mulai)
+          const end = parseDateSafe(mainObj.waktu_berakhir)
+          if (start && end && end.getTime() > start.getTime()) {
+            totalSeconds += Math.round((end.getTime() - start.getTime()) / 1000)
           }
         }
       })
-      // Format total waktu ke jam, menit, detik
       let totalWaktu = '0 detik'
       if (totalSeconds > 0) {
         const jam = Math.floor(totalSeconds / 3600)
@@ -317,10 +335,9 @@ function Dashboard() {
           (menit > 0 ? `${menit} menit ` : '') +
           `${detik} detik`
       }
-      // Jam selesai = jam dari login
-      const jam = new Date(lg.tanggal_login).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-      // Format tanggal
-      const tanggal = new Date(lg.tanggal_login).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
+      const tanggalDate = parseDateSafe(lg.tanggal_login)
+      const jam = tanggalDate ? tanggalDate.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-'
+      const tanggal = tanggalDate ? tanggalDate.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' }) : '-'
       return { tanggal, totalWaktu: totalWaktu.trim(), jam }
     })
   }
@@ -887,28 +904,16 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
   if (!loadingTime) {
     const levelTimeMap: { [level: string]: number[] } = {}
     progressMain.forEach(pm => {
-      // status_penyelesaian bisa string atau number, pastikan == 1
       if (pm.status_penyelesaian == 1) {
-        // Cari progress untuk dapatkan level
         const progressObj = progress.find(p => p.id_progress === pm.id_progress)
-        // Cari main untuk dapatkan waktu
         const mainObj = main.find(m => m.id_main === pm.id_main)
-        if (
-          progressObj &&
-          mainObj &&
-          mainObj.waktu_mulai &&
-          mainObj.waktu_berakhir &&
-          mainObj.waktu_berakhir !== null &&
-          mainObj.waktu_berakhir !== 'null'
-        ) {
-          // Ambil nama_level dari progressObj.fk_id_level
-          const match = progressObj.fk_id_level.match(/level_\d+/)
-          const levelName = match ? match[0] : 'unknown'
-          // Hitung waktu selesai (dalam detik)
-          const start = new Date(mainObj.waktu_mulai.replace(' ', 'T')).getTime()
-          const end = new Date(mainObj.waktu_berakhir.replace(' ', 'T')).getTime()
-          if (!isNaN(start) && !isNaN(end) && end > start) {
-            const duration = Math.round((end - start) / 1000)
+        if (progressObj && mainObj && mainObj.waktu_mulai && mainObj.waktu_berakhir) {
+          const levelMatch = progressObj.fk_id_level.match(/level_\d+/)
+          const levelName = levelMatch ? levelMatch[0] : 'unknown'
+          const startDate = parseDateSafe(mainObj.waktu_mulai)
+          const endDate = parseDateSafe(mainObj.waktu_berakhir)
+          if (startDate && endDate && endDate.getTime() > startDate.getTime()) {
+            const duration = Math.round((endDate.getTime() - startDate.getTime()) / 1000)
             if (!levelTimeMap[levelName]) levelTimeMap[levelName] = []
             levelTimeMap[levelName].push(duration)
           }
@@ -1056,10 +1061,10 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
   // Total waktu bermain (detik)
   let totalSeconds = 0
   main.forEach(m => {
-    const start = new Date(m.waktu_mulai).getTime()
-    const end = new Date(m.waktu_berakhir).getTime()
-    if (!isNaN(start) && !isNaN(end) && end > start) {
-      totalSeconds += Math.round((end - start) / 1000)
+    const startDate = parseDateSafe(m.waktu_mulai)
+    const endDate = parseDateSafe(m.waktu_berakhir)
+    if (startDate && endDate && endDate.getTime() > startDate.getTime()) {
+      totalSeconds += Math.round((endDate.getTime() - startDate.getTime()) / 1000)
     }
   })
   // Konversi ke jam dan menit
@@ -1068,26 +1073,39 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
   const totalWaktuBermain = `${hours}h ${minutes}m`
   const permainanDibuka = login.length
 
-  // Sesi Permainan Terakhir: tampilkan semua sesi (tanpa slice)
+  // Sesi Permainan Terakhir: tampilkan semua sesi (tanpa slice) => ubah menjadi hanya sesi valid, sort desc
   let sesiTerakhir: { tanggal: string; totalWaktu: string; jam: string }[] = []
   if (login.length > 0 && main.length > 0 && progressMain.length > 0) {
-    const sortedLogin = [...login].sort((a, b) => new Date(b.tanggal_login).getTime() - new Date(a.tanggal_login).getTime())
-    sesiTerakhir = sortedLogin.map(lg => {
-      // Cari semua progress_main dengan id_login yang sama
+    const validLogins = login.filter(lg => {
       const pmList = progressMain.filter(pm => pm.id_login === lg.id_login)
-      // Untuk setiap progress_main, cari main yang sesuai
+      return pmList.some(pm => {
+        const mainObj = main.find(m => m.id_main === pm.id_main)
+        const s = mainObj ? parseDateSafe(mainObj.waktu_mulai) : null
+        const e = mainObj ? parseDateSafe(mainObj.waktu_berakhir) : null
+        return s && e && e.getTime() > s.getTime()
+      })
+    })
+    const sortedLogin = [...validLogins].sort((a, b) => {
+      const da = parseDateSafe(a.tanggal_login)
+      const db = parseDateSafe(b.tanggal_login)
+      if (da && db) return db.getTime() - da.getTime()
+      if (db) return 1
+      if (da) return -1
+      return 0
+    })
+    sesiTerakhir = sortedLogin.map(lg => {
+      const pmList = progressMain.filter(pm => pm.id_login === lg.id_login)
       let totalSeconds = 0
       pmList.forEach(pm => {
         const mainObj = main.find(m => m.id_main === pm.id_main)
         if (mainObj) {
-          const start = new Date(mainObj.waktu_mulai).getTime()
-          const end = new Date(mainObj.waktu_berakhir).getTime()
-          if (!isNaN(start) && !isNaN(end) && end > start) {
-            totalSeconds += Math.round((end - start) / 1000)
+          const s = parseDateSafe(mainObj.waktu_mulai)
+          const e = parseDateSafe(mainObj.waktu_berakhir)
+          if (s && e && e.getTime() > s.getTime()) {
+            totalSeconds += Math.round((e.getTime() - s.getTime()) / 1000)
           }
         }
       })
-      // Format total waktu ke jam, menit, detik
       let totalWaktu = '0 detik'
       if (totalSeconds > 0) {
         const jam = Math.floor(totalSeconds / 3600)
@@ -1098,15 +1116,15 @@ function PlayerStats({ player, onBack }: { player: Player, onBack: () => void })
           (menit > 0 ? `${menit} menit ` : '') +
           `${detik} detik`
       }
-      // Jam selesai = jam dari login
-      const jam = new Date(lg.tanggal_login).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })
-      // Format tanggal
-      const tanggal = new Date(lg.tanggal_login).toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
+      const tanggalDate = parseDateSafe(lg.tanggal_login)
+      const jam = tanggalDate ? tanggalDate.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '-'
+      const tanggal = tanggalDate ? tanggalDate.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' }) : '-'
       return { tanggal, totalWaktu: totalWaktu.trim(), jam }
     })
   }
 
-  // Tambahkan deklarasi and perhitungan replayCountPerLevel di sini:
+  // Jumlah Bermain Ulang per Level
+  // Hitung berapa kali progress_main untuk setiap id_progress pada setiap level (replay = count > 1)
   let replayCountPerLevel: { [level: string]: number } = {}
   if (progressMain.length > 0 && progress.length > 0) {
     // Map id_progress ke level
